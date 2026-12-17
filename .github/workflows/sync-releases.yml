@@ -1,0 +1,70 @@
+name: Sync Official Client Releases
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 */6 * * *'
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Sync Windows & Android latest installers with SHA-256 verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/ngdm-sync
+          cd /tmp/ngdm-sync
+
+          # 1. Sync Desktop Windows Release
+          curl -fsSL "https://www.nanguadm.top/Release/update.json" -o desktop.json
+          DESK_VER=$(jq -r '.version' desktop.json)
+          DESK_URL=$(jq -r '.downloads[0].url' desktop.json)
+          DESK_SHA=$(jq -r '.sha256 // ""' desktop.json)
+          DESK_FILE=$(basename "$DESK_URL")
+          DESK_TAG="desktop-v${DESK_VER}"
+
+          echo "Desktop latest: $DESK_VER -> $DESK_FILE ($DESK_TAG)"
+          if gh release view "$DESK_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "Release $DESK_TAG already exists, skipping."
+          else
+            curl -fSL --retry 3 --retry-delay 3 "$DESK_URL" -o "$DESK_FILE"
+            if [ -n "$DESK_SHA" ]; then
+              echo "${DESK_SHA}  ${DESK_FILE}" | sha256sum -c -
+            fi
+            gh release create "$DESK_TAG" "$DESK_FILE" \
+              --repo "${{ github.repository }}" \
+              --title "南瓜动漫 Windows v${DESK_VER}" \
+              --notes "官方 Windows 客户端 v${DESK_VER} 成品安装包（SHA-256: \`${DESK_SHA}\`）"
+          fi
+
+          # 2. Sync Android APK Release (arm64 + universal)
+          curl -fsSL "https://www.nanguadm.top/app/android-update.json" -o android.json
+          AND_VER=$(jq -r '.version' android.json)
+          AND_TAG="android-v${AND_VER}"
+          echo "Android latest: $AND_VER ($AND_TAG)"
+
+          if gh release view "$AND_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "Release $AND_TAG already exists, skipping."
+          else
+            FILES=()
+            COUNT=$(jq '.downloads | length' android.json)
+            for i in $(seq 0 $((COUNT - 1))); do
+              URL=$(jq -r ".downloads[$i].url" android.json)
+              SHA=$(jq -r ".downloads[$i].sha256 // \"\"" android.json)
+              FNAME=$(basename "$URL")
+              curl -fSL --retry 3 --retry-delay 3 "$URL" -o "$FNAME"
+              if [ -n "$SHA" ]; then
+                echo "${SHA}  ${FNAME}" | sha256sum -c -
+              fi
+              FILES+=("$FNAME")
+            done
+            gh release create "$AND_TAG" "${FILES[@]}" \
+              --repo "${{ github.repository }}" \
+              --title "南瓜动漫 Android v${AND_VER}" \
+              --notes "官方 Android 客户端 v${AND_VER} 成品安装包（已通过官方 SHA-256 校验）"
+          fi

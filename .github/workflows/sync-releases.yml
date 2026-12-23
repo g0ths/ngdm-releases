@@ -20,51 +20,89 @@ jobs:
           mkdir -p /tmp/ngdm-sync
           cd /tmp/ngdm-sync
 
-          # 1. Sync Desktop Windows Release
+          # 1. Sync Desktop Windows Release (installer + optional incremental hotPatch)
           curl -fsSL "https://www.nanguadm.top/Release/update.json" -o desktop.json
-          DESK_VER=$(jq -r '.version' desktop.json)
-          DESK_URL=$(jq -r '.downloads[0].url' desktop.json)
-          DESK_SHA=$(jq -r '.sha256 // ""' desktop.json)
-          DESK_FILE=$(basename "$DESK_URL")
-          DESK_TAG="desktop-v${DESK_VER}"
-
-          echo "Desktop latest: $DESK_VER -> $DESK_FILE ($DESK_TAG)"
-          if gh release view "$DESK_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            echo "Release $DESK_TAG already exists, skipping."
+          if ! jq -e '.version and (.downloads[0].url // "") != ""' desktop.json >/dev/null 2>&1; then
+            echo "::warning::desktop update.json is invalid JSON or missing fields, skipping desktop sync."
+            head -c 300 desktop.json || true
           else
-            curl -fSL --retry 3 --retry-delay 3 "$DESK_URL" -o "$DESK_FILE"
-            if [ -n "$DESK_SHA" ]; then
-              echo "${DESK_SHA}  ${DESK_FILE}" | sha256sum -c -
+            DESK_VER=$(jq -r '.version' desktop.json)
+            DESK_URL=$(jq -r '.downloads[0].url' desktop.json)
+            DESK_SHA=$(jq -r '.sha256 // ""' desktop.json)
+            DESK_FILE=$(basename "$DESK_URL")
+            DESK_TAG="desktop-v${DESK_VER}"
+            PATCH_URL=$(jq -r '.hotPatch.url // ""' desktop.json)
+            PATCH_SHA=$(jq -r '.hotPatch.sha256 // ""' desktop.json)
+            PATCH_FILE=""
+            if [ -n "$PATCH_URL" ]; then
+              PATCH_FILE=$(basename "$PATCH_URL")
             fi
-            gh release create "$DESK_TAG" "$DESK_FILE" \
-              --repo "${{ github.repository }}" \
-              --title "南瓜动漫 Windows v${DESK_VER}" \
-              --notes "官方 Windows 客户端 v${DESK_VER} 成品安装包（SHA-256: \`${DESK_SHA}\`）"
+
+            echo "Desktop latest: $DESK_VER -> $DESK_FILE ($DESK_TAG)${PATCH_FILE:+ + $PATCH_FILE}"
+            if gh release view "$DESK_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+              echo "Release $DESK_TAG already exists."
+              if [ -n "$PATCH_URL" ] && ! gh release view "$DESK_TAG" --repo "${{ github.repository }}" --json assets --jq '.assets[].name' | grep -qx "$PATCH_FILE"; then
+                curl -fSL --retry 3 --retry-delay 3 "$PATCH_URL" -o "$PATCH_FILE"
+                if [ -n "$PATCH_SHA" ]; then
+                  echo "${PATCH_SHA}  ${PATCH_FILE}" | sha256sum -c -
+                fi
+                gh release upload "$DESK_TAG" "$PATCH_FILE" --repo "${{ github.repository }}" --clobber
+                echo "Uploaded missing hotPatch asset: $PATCH_FILE"
+              fi
+            else
+              ASSETS=()
+              curl -fSL --retry 3 --retry-delay 3 "$DESK_URL" -o "$DESK_FILE"
+              if [ -n "$DESK_SHA" ]; then
+                echo "${DESK_SHA}  ${DESK_FILE}" | sha256sum -c -
+              fi
+              ASSETS+=("$DESK_FILE")
+              if [ -n "$PATCH_URL" ]; then
+                if curl -fSL --retry 3 --retry-delay 3 "$PATCH_URL" -o "$PATCH_FILE"; then
+                  if [ -n "$PATCH_SHA" ]; then
+                    echo "${PATCH_SHA}  ${PATCH_FILE}" | sha256sum -c -
+                  fi
+                  ASSETS+=("$PATCH_FILE")
+                else
+                  echo "::warning::Failed to fetch hotPatch $PATCH_URL, publishing installer only."
+                fi
+              fi
+              gh release create "$DESK_TAG" "${ASSETS[@]}" \
+                --repo "${{ github.repository }}" \
+                --title "南瓜动漫 Windows v${DESK_VER}" \
+                --notes "官方 Windows 客户端 v${DESK_VER} 成品安装包（SHA-256: \`${DESK_SHA}\`）"
+            fi
           fi
 
           # 2. Sync Android APK Release (arm64 + universal)
-          curl -fsSL "https://www.nanguadm.top/app/android-update.json" -o android.json
-          AND_VER=$(jq -r '.version' android.json)
-          AND_TAG="android-v${AND_VER}"
-          echo "Android latest: $AND_VER ($AND_TAG)"
-
-          if gh release view "$AND_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            echo "Release $AND_TAG already exists, skipping."
+          if ! curl -fsSL "https://www.nanguadm.top/app/android-update.json" -o android.json; then
+            echo "::warning::Failed to download android-update.json, skipping Android sync."
+          elif ! jq -e '.version and (.downloads | type == "array")' android.json >/dev/null 2>&1; then
+            echo "::warning::android-update.json returned non-JSON (likely origin 403/HTML), skipping Android sync."
+            head -c 300 android.json || true
+            echo ""
           else
-            FILES=()
-            COUNT=$(jq '.downloads | length' android.json)
-            for i in $(seq 0 $((COUNT - 1))); do
-              URL=$(jq -r ".downloads[$i].url" android.json)
-              SHA=$(jq -r ".downloads[$i].sha256 // \"\"" android.json)
-              FNAME=$(basename "$URL")
-              curl -fSL --retry 3 --retry-delay 3 "$URL" -o "$FNAME"
-              if [ -n "$SHA" ]; then
-                echo "${SHA}  ${FNAME}" | sha256sum -c -
-              fi
-              FILES+=("$FNAME")
-            done
-            gh release create "$AND_TAG" "${FILES[@]}" \
-              --repo "${{ github.repository }}" \
-              --title "南瓜动漫 Android v${AND_VER}" \
-              --notes "官方 Android 客户端 v${AND_VER} 成品安装包（已通过官方 SHA-256 校验）"
+            AND_VER=$(jq -r '.version' android.json)
+            AND_TAG="android-v${AND_VER}"
+            echo "Android latest: $AND_VER ($AND_TAG)"
+
+            if gh release view "$AND_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+              echo "Release $AND_TAG already exists, skipping."
+            else
+              FILES=()
+              COUNT=$(jq '.downloads | length' android.json)
+              for i in $(seq 0 $((COUNT - 1))); do
+                URL=$(jq -r ".downloads[$i].url" android.json)
+                SHA=$(jq -r ".downloads[$i].sha256 // \"\"" android.json)
+                FNAME=$(basename "$URL")
+                curl -fSL --retry 3 --retry-delay 3 "$URL" -o "$FNAME"
+                if [ -n "$SHA" ]; then
+                  echo "${SHA}  ${FNAME}" | sha256sum -c -
+                fi
+                FILES+=("$FNAME")
+              done
+              gh release create "$AND_TAG" "${FILES[@]}" \
+                --repo "${{ github.repository }}" \
+                --title "南瓜动漫 Android v${AND_VER}" \
+                --notes "官方 Android 客户端 v${AND_VER} 成品安装包（已通过官方 SHA-256 校验）"
+            fi
           fi

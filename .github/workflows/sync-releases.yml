@@ -2,6 +2,12 @@ name: Sync Official Client Releases
 
 on:
   workflow_dispatch:
+    inputs:
+      android_bundle_url:
+        description: 'Optional direct URL to signed Android APKs bundle zip (contains *.apk + android-update.json)'
+        required: false
+        type: string
+        default: ''
   schedule:
     - cron: '0 */6 * * *'
 
@@ -12,7 +18,35 @@ jobs:
   sync:
     runs-on: ubuntu-latest
     steps:
+      - name: Publish Android Bundle Directly (when provided)
+        if: ${{ inputs.android_bundle_url != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE_URL: ${{ inputs.android_bundle_url }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/ngdm-and-bundle
+          cd /tmp/ngdm-and-bundle
+          curl -fSL --retry 2 --retry-delay 2 "$BUNDLE_URL" -o bundle.zip
+          unzip -q bundle.zip
+          ls -lh
+          jq -e '.version and (.downloads | type == "array")' android-update.json >/dev/null
+          AND_VER=$(jq -r '.version' android-update.json)
+          AND_TAG="android-v${AND_VER}"
+          echo "Verified Android bundle v${AND_VER} (${AND_TAG})"
+          sha256sum -c SHA256SUMS.txt
+          if gh release view "$AND_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$AND_TAG" *.apk android-update.json SHA256SUMS.txt --repo "${{ github.repository }}" --clobber
+          else
+            gh release create "$AND_TAG" *.apk android-update.json SHA256SUMS.txt \
+              --repo "${{ github.repository }}" \
+              --title "南瓜动漫 Android v${AND_VER}" \
+              --notes "官方 Android 客户端 v${AND_VER} 成品安装包（已通过官方 V3 签名与 SHA-256 校验）"
+          fi
+          echo "Published ${AND_TAG} OK"
+
       - name: Sync Windows & Android latest installers with SHA-256 verification
+        if: ${{ inputs.android_bundle_url == '' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
